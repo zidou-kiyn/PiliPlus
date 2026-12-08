@@ -50,7 +50,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
-import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:PiliPlus/utils/play_url_expiry.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -695,41 +695,77 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _processing = false;
   bool get processing => _processing;
 
-  /// Expiry of the current network play URLs (`deadline=`, about 2h after
-  /// they were fetched). Past it the CDN rejects new range requests, so the
-  /// player stalls as soon as the buffered part runs out.
-  DateTime? _playUrlDeadline;
+  /// Expiry of the current network play URLs. Past it the CDN rejects new
+  /// range requests, so the player stalls as soon as the buffered part runs
+  /// out. The 30s margin and the 90 minute fallback live in [PlayUrlExpiry].
+  final _playUrlExpiry = PlayUrlExpiry();
 
   /// Fetches fresh play URLs and reopens the player at the given position.
   Future<void> Function(Duration position)? _onPlayUrlExpired;
   bool _refreshingPlayUrl = false;
 
+  /// Checks the deadline while playback is smooth: a long video played without
+  /// a hiccup never reports buffering or error, so waiting for those events
+  /// would let it die at the deadline instead of refreshing beforehand.
+  Timer? _playUrlCheckTimer;
+
   /// Last non-zero playback position; mpv reports zero after a failed read.
   Duration _lastPosition = Duration.zero;
 
   bool get _isPlayUrlExpired =>
-      _onPlayUrlExpired != null &&
-      _playUrlDeadline != null &&
-      DateTime.now().isAfter(
-        _playUrlDeadline!.subtract(const Duration(seconds: 30)),
-      );
+      _onPlayUrlExpired != null && _playUrlExpiry.isExpired;
+
+  /// Remembers when the URLs that were just loaded stop working.
+  void _trackPlayUrlExpiry(DataSource source) {
+    if (source is! NetworkSource) return;
+    _playUrlExpiry.load([source.videoSource, source.audioSource]);
+  }
+
+  void _startPlayUrlCheckTimer() {
+    if (_onPlayUrlExpired == null) return;
+    _playUrlCheckTimer?.cancel();
+    _playUrlCheckTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) {
+        if (_isPlayUrlExpired && _playUrlExpiry.canRefresh) {
+          _refreshExpiredPlayUrl();
+        }
+      },
+    );
+  }
 
   Future<void>? _refreshExpiredPlayUrl() {
     final callback = _onPlayUrlExpired;
     if (callback == null || _refreshingPlayUrl) return null;
+    if (!_playUrlExpiry.canRefresh) return null;
     _refreshingPlayUrl = true;
-    final oldDeadline = _playUrlDeadline;
+    final previousLoads = _playUrlExpiry.loadCount;
     final position = _videoPlayerController?.state.position ?? Duration.zero;
-    return callback(
-      position > Duration.zero ? position : _lastPosition,
-    ).whenComplete(() {
-      _refreshingPlayUrl = false;
-      // freshly fetched URLs still look expired: the device clock is off,
-      // stop checking instead of reloading over and over
-      if (_playUrlDeadline != oldDeadline && _isPlayUrlExpired) {
-        _playUrlDeadline = null;
-      }
-    });
+    return callback(position > Duration.zero ? position : _lastPosition)
+        .then((_) {
+          // the callback refetched the URLs and reopened the player, so a load
+          // happened; if it did not, the refetch failed and the current sources
+          // are still expired
+          if (_playUrlExpiry.loadCount == previousLoads) {
+            _onPlayUrlRefreshFailed();
+          } else {
+            _playUrlExpiry.succeeded();
+          }
+        }, onError: (Object _) => _onPlayUrlRefreshFailed())
+        .whenComplete(() => _refreshingPlayUrl = false);
+  }
+
+  void _onPlayUrlRefreshFailed() {
+    final delay = _playUrlExpiry.fail();
+    if (delay != null) {
+      // a transient failure: keep playing from the buffer and try again later
+      return;
+    }
+    // out of retries; the next error or buffering event retries once the delay
+    // expires, and the UI keeps the current frame instead of going blank
+    if (kDebugMode) {
+      debugPrint('play url refresh failed after retries');
+    }
   }
 
   // offline
@@ -769,12 +805,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _onPlayUrlExpired = isLive || dataSource is! NetworkSource
           ? null
           : onPlayUrlExpired;
-      _playUrlDeadline = _onPlayUrlExpired == null
-          ? null
-          : VideoUtils.getPlayUrlDeadline([
-              dataSource.videoSource,
-              dataSource.audioSource,
-            ]);
+      if (_onPlayUrlExpired == null) {
+        _playUrlExpiry.reset();
+        _playUrlCheckTimer?.cancel();
+      } else {
+        _trackPlayUrlExpiry(dataSource);
+      }
       _lastPosition = seekTo ?? Duration.zero;
       _videoType = videoType ?? VideoType.ugc;
       this.width = width;
@@ -825,6 +861,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
 
       await _initializePlayer();
+      _startPlayUrlCheckTimer();
       onInit?.call();
     } catch (err, stackTrace) {
       dataStatus.value = DataStatus.error;
@@ -1758,6 +1795,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _removeListeners();
     _positionListeners.clear();
     _statusListeners.clear();
+    _playUrlCheckTimer?.cancel();
+    _playUrlCheckTimer = null;
+    _playUrlExpiry.reset();
     _stopWakeLockTimer();
     WakelockPlus.disable();
     if (kDebugMode) {
