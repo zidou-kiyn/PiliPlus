@@ -4,6 +4,7 @@ import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/sponsor_block.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
+import 'package:PiliPlus/models/common/sponsor_block/server_item.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/models_new/sponsor_block/user_info.dart';
 import 'package:PiliPlus/pages/setting/slide_color_picker.dart';
@@ -30,7 +31,7 @@ class SponsorBlockPage extends StatefulWidget {
 }
 
 class _SponsorBlockPageState extends State<SponsorBlockPage> {
-  final _url = 'https://github.com/hanydd/BilibiliSponsorBlock';
+  final _url = 'https://github.com/BilibiliSponsorBlock/plugin';
   final _textController = TextEditingController();
   double _blockLimit = Pref.blockLimit;
   final _blockSettings = Pref.blockSettings;
@@ -305,71 +306,162 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
   );
 
   Widget _blockServerItem(
-    ThemeData theme,
     TextStyle titleStyle,
     TextStyle subTitleStyle,
   ) => Builder(
     builder: (context) {
-      return ListTile(
-        dense: true,
-        onTap: () {
-          _textController.text = _blockServer;
-          showDialog(
-            context: context,
-            builder: (_) => AlertDialog(
-              title: Text('服务器地址', style: titleStyle),
-              content: TextFormField(
-                keyboardType: TextInputType.url,
-                controller: _textController,
-                autofocus: true,
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    Get.back();
-                    _blockServer = HttpString.sponsorBlockBaseUrl;
-                    setting.put(SettingBoxKey.blockServer, _blockServer);
-                    AccountManager.blockServer = _blockServer;
-                    (context as Element).markNeedsBuild();
-                  },
-                  child: const Text('重置'),
-                ),
-                TextButton(
-                  onPressed: Get.back,
-                  child: Text(
-                    '取消',
-                    style: TextStyle(
-                      color: theme.colorScheme.outline,
-                    ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () {
-                    Get.back();
-                    _blockServer = _textController.text;
-                    setting.put(SettingBoxKey.blockServer, _blockServer);
-                    AccountManager.blockServer = _blockServer;
-                    _checkServerStatus();
-                    _getUserInfo();
-                    (context as Element).markNeedsBuild();
-                  },
-                  child: const Text('确定'),
-                ),
-              ],
+      final servers = SponsorBlock.servers;
+      final current = _blockServer;
+      SponsorBlockServer? currentServer;
+      for (final server in servers) {
+        if (server.url == current) {
+          currentServer = server;
+          break;
+        }
+      }
+      final subtitle = currentServer == null
+          ? current
+          : _serverLabel(currentServer);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            dense: true,
+            onTap: () => _showServerPicker(context, servers),
+            title: Text('服务器地址', style: titleStyle),
+            subtitle: Text(subtitle, style: subTitleStyle),
+          ),
+          ListTile(
+            dense: true,
+            onTap: () async {
+              final ok = await SponsorBlock.refreshServers();
+              if (!mounted) return;
+              if (ok) {
+                setState(() {});
+                _checkServerStatus();
+              } else {
+                SmartDialog.showToast('获取服务器列表失败');
+              }
+            },
+            title: Text('刷新服务器列表', style: titleStyle),
+            subtitle: Text(
+              '来自 BilibiliSponsorBlock/server_list',
+              style: subTitleStyle,
             ),
-          );
-        },
-        title: Text(
-          '服务器地址',
-          style: titleStyle,
-        ),
-        subtitle: Text(
-          _blockServer,
-          style: subTitleStyle,
-        ),
+          ),
+        ],
       );
     },
   );
+
+  static String _serverLabel(SponsorBlockServer server) {
+    final parts = <String>[
+      server.url,
+      if (server.region.isNotEmpty) server.region,
+      if (server.isPrimary) '主节点' else '镜像',
+      if (server.mode.isNotEmpty) server.mode,
+    ];
+    return parts.join(' · ');
+  }
+
+  Future<void> _showServerPicker(
+    BuildContext context,
+    List<SponsorBlockServer> servers,
+  ) async {
+    // the manual row yields this sentinel, the other rows yield a url
+    const manual = '';
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: const Text('自动选择'),
+              subtitle: const Text('首选主节点，失败时自动切换'),
+              trailing: _blockServer == HttpString.sponsorBlockBaseUrl
+                  ? const Icon(Icons.check)
+                  : null,
+              onTap: () => Navigator.pop(
+                context,
+                HttpString.sponsorBlockBaseUrl,
+              ),
+            ),
+            const Divider(height: 1),
+            ...servers.map(
+              (server) => ListTile(
+                title: Text(_serverLabel(server)),
+                subtitle: server.owner.isEmpty ? null : Text(server.owner),
+                trailing: _blockServer == server.url
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () => Navigator.pop(context, server.url),
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              title: const Text('手动输入'),
+              subtitle: const Text('自建或其他兼容服务器'),
+              onTap: () => Navigator.pop(context, manual),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || selected == null) return;
+    if (selected.isEmpty) {
+      _editServerManually(context);
+      return;
+    }
+    _applyServer(selected);
+  }
+
+  void _applyServer(String server) {
+    setState(() {
+      _blockServer = server;
+    });
+    setting.put(SettingBoxKey.blockServer, server);
+    AccountManager.blockServer = server;
+    SponsorBlock.resetSessionServer();
+    _checkServerStatus();
+    _getUserInfo();
+  }
+
+  void _editServerManually(BuildContext context) {
+    _textController.text = _blockServer;
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('服务器地址'),
+        content: TextFormField(
+          keyboardType: TextInputType.url,
+          controller: _textController,
+          autofocus: true,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Get.back();
+              _applyServer(HttpString.sponsorBlockBaseUrl);
+            },
+            child: const Text('重置'),
+          ),
+          TextButton(
+            onPressed: Get.back,
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () {
+              Get.back();
+              _applyServer(_textController.text.trim());
+            },
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _serverStatusItem(ThemeData theme, TextStyle titleStyle) => Obx(
     () {
@@ -511,7 +603,7 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
           ),
           sliverDivider,
           SliverToBoxAdapter(
-            child: _blockServerItem(theme, titleStyle, subTitleStyle),
+            child: _blockServerItem(titleStyle, subTitleStyle),
           ),
           dividerL,
           SliverToBoxAdapter(child: _aboutItem(titleStyle, subTitleStyle)),

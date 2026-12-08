@@ -16,6 +16,10 @@ abstract final class HttpString {
 
   static const String sponsorBlockBaseUrl = 'https://bsb.prts.cc';
 
+  /// Community-maintained list of sponsor block servers.
+  static const String sponsorBlockServerListUrl =
+      'https://raw.githubusercontent.com/BilibiliSponsorBlock/server_list/main/data/servers.json';
+
   /// Servers the discontinued project used; stored settings may still point
   /// at them.
   static const Set<String> sponsorBlockLegacyHosts = {

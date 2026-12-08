@@ -16,6 +16,7 @@ import 'package:PiliPlus/models/common/nav_bar_config.dart';
 import 'package:PiliPlus/models/common/rcmd_source.dart';
 import 'package:PiliPlus/models/common/reply/reply_sort_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
+import 'package:PiliPlus/models/common/sponsor_block/server_item.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/models/common/super_chat_type.dart';
 import 'package:PiliPlus/models/common/super_resolution_type.dart';
@@ -117,11 +118,30 @@ abstract final class Pref {
     ),
   );
 
+  /// Categories skipped until the user changes something: the ones that
+  /// interrupt a video (ads, self promotion, follow reminders, intro, outro).
+  /// The rest, including filler and jumpscares, stays off so nothing gets cut
+  /// that the user did not ask for.
+  static const Set<SegmentType> defaultBlockSettings = {
+    SegmentType.sponsor,
+    SegmentType.selfpromo,
+    SegmentType.interaction,
+    SegmentType.intro,
+    SegmentType.outro,
+  };
+
   static List<Pair<SegmentType, SkipType>> get blockSettings {
     final list = _setting.get(SettingBoxKey.blockSettings) as List?;
-    if (list == null || list.length > SegmentType.values.length) {
+    if (list == null || list.isEmpty) {
       return SegmentType.values
-          .map((i) => Pair(first: i, second: SkipType.skipOnce))
+          .map(
+            (i) => Pair(
+              first: i,
+              second: defaultBlockSettings.contains(i)
+                  ? SkipType.skipOnce
+                  : SkipType.disable,
+            ),
+          )
           .toList();
     }
     return SegmentType.values
@@ -130,7 +150,8 @@ abstract final class Pref {
             first: item,
             second: item.index < list.length
                 ? .values[list[item.index]]
-                : .skipOnce,
+                // categories added after the user saved: keep them off
+                : .disable,
           ),
         )
         .toList();
@@ -365,6 +386,43 @@ abstract final class Pref {
   static bool _isLegacyBlockServer(String value) {
     final host = Uri.tryParse(value)?.host;
     return host != null && HttpString.sponsorBlockLegacyHosts.contains(host);
+  }
+
+  /// Server list last pulled from the community repo, or `null` when it was
+  /// never refreshed and the bundled snapshot should be used.
+  static List<SponsorBlockServer>? get blockServerList {
+    final list = _setting.get(SettingBoxKey.blockServerList) as List?;
+    if (list == null || list.isEmpty) return null;
+    try {
+      return list
+          .whereType<Map>()
+          .map((i) => SponsorBlockServer.fromJson(i.cast<String, dynamic>()))
+          .where((i) => i.url.isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static set blockServerList(List<SponsorBlockServer>? value) {
+    if (value == null || value.isEmpty) {
+      _setting.delete(SettingBoxKey.blockServerList);
+      return;
+    }
+    _setting.put(
+      SettingBoxKey.blockServerList,
+      value
+          .map(
+            (i) => {
+              'url': i.url,
+              'role': i.role,
+              'region': i.region,
+              'mode': i.mode,
+              'owner': i.owner,
+            },
+          )
+          .toList(),
+    );
   }
 
   static bool get blockTrack =>
@@ -814,7 +872,7 @@ abstract final class Pref {
       _setting.get(SettingBoxKey.autoPiP, defaultValue: false);
 
   static bool get enableSponsorBlock =>
-      _setting.get(SettingBoxKey.enableSponsorBlock, defaultValue: false);
+      _setting.get(SettingBoxKey.enableSponsorBlock, defaultValue: true);
 
   static bool get enableHA =>
       _setting.get(SettingBoxKey.enableHA, defaultValue: true);
