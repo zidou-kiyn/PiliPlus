@@ -112,6 +112,15 @@ enum SegmentType {
     Color(0xFFe53935),
     [ActionType.mute],
   ),
+  // added by Re:BilibiliSponsorBlock, kept last so stored settings that index
+  // into this enum keep pointing at the same category
+  aigc(
+    'AI生成/合成',
+    'AI生成',
+    '大部分内容由 AI 生成的视频，例如 AI 配音、AI 绘图或 AI 生成的文案。',
+    Color(0xFF9c27b0),
+    [ActionType.full],
+  ),
   ;
 
   /// from https://github.com/hanydd/BilibiliSponsorBlock/blob/master/public/_locales/zh_CN/messages.json
