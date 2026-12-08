@@ -39,6 +39,7 @@ import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/play_url_expiry.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
@@ -46,6 +47,7 @@ import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:easy_debounce/easy_throttle.dart';
 import 'package:fixnum/fixnum.dart' show Int64;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -322,7 +324,7 @@ class AudioController extends GetxController
       subId: subId,
     );
     if (res case Success(:final response)) {
-      _onPlay(response);
+      await _onPlay(response);
       return true;
     } else {
       res.toast();
@@ -330,7 +332,53 @@ class AudioController extends GetxController
     }
   }
 
-  void _onPlay(PlayURLResp data) {
+  /// Expiry of the current audio URL. Audio-only playback has the same problem
+  /// as video: the CDN stops serving an URL about two hours after it was
+  /// signed, and the stream dies mid-episode.
+  final _playUrlExpiry = PlayUrlExpiry();
+  Timer? _playUrlCheckTimer;
+  bool _refreshingPlayUrl = false;
+
+  bool get _isPlayUrlExpired =>
+      player != null && _playUrlExpiry.isExpired;
+
+  /// Refetches the current item and resumes at [position] instead of going
+  /// through [_queryPlayUrl], which resets the position to zero.
+  Future<void>? refreshPlayUrl() {
+    if (player == null || _refreshingPlayUrl) return null;
+    if (!_playUrlExpiry.canRefresh) return null;
+    _refreshingPlayUrl = true;
+    final previousLoads = _playUrlExpiry.loadCount;
+    final start = player!.state.position;
+    _start = start > Duration.zero ? start : null;
+    return _queryPlayUrl()
+        .then((ok) {
+          if (!ok || _playUrlExpiry.loadCount == previousLoads) {
+            _onPlayUrlRefreshFailed();
+          } else {
+            _playUrlExpiry.succeeded();
+          }
+        }, onError: (Object _) => _onPlayUrlRefreshFailed())
+        .whenComplete(() {
+          _refreshingPlayUrl = false;
+          _start = null;
+        });
+  }
+
+  void _onPlayUrlRefreshFailed() {
+    if (_playUrlExpiry.fail() == null) {
+      SmartDialog.showToast('音频链接已过期，正在重试');
+    }
+  }
+
+  void _startPlayUrlCheckTimer() {
+    _playUrlCheckTimer?.cancel();
+    _playUrlCheckTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_isPlayUrlExpired) refreshPlayUrl();
+    });
+  }
+
+  Future<void> _onPlay(PlayURLResp data) async {
     final PlayInfo? playInfo = data.playerInfo.values.firstOrNull;
     if (playInfo != null) {
       http_model.Volume? volume;
@@ -352,9 +400,11 @@ class AudioController extends GetxController
         if (audios.isEmpty) {
           return;
         }
-        position.value = 0;
         final audio = audios.findTargetMedia((e) => e.id, cacheAudioQa);
-        _onOpenMedia(VideoUtils.getCdnUrl(audio.playUrls), volume: volume);
+        await _onOpenMedia(
+          VideoUtils.getCdnUrl(audio.playUrls),
+          volume: volume,
+        );
       } else if (playInfo.hasPlayUrl()) {
         final playUrl = playInfo.playUrl;
         final durls = playUrl.durl;
@@ -362,8 +412,10 @@ class AudioController extends GetxController
           return;
         }
         final durl = durls.first;
-        position.value = 0;
-        _onOpenMedia(VideoUtils.getCdnUrl(durl.playUrls), volume: volume);
+        await _onOpenMedia(
+          VideoUtils.getCdnUrl(durl.playUrls),
+          volume: volume,
+        );
       }
     }
   }
@@ -385,6 +437,8 @@ class AudioController extends GetxController
       Media(url, start: _start, extras: audioFilterExtras(volume)),
       play: false,
     );
+    _playUrlExpiry.load([url]);
+    _startPlayUrlCheckTimer();
     await onPlay();
     _start = null;
   }
@@ -441,6 +495,9 @@ class AudioController extends GetxController
       }),
       stream.playing.listen((playing) {
         if (playing) {
+          // resumed after a long pause: the buffered part would play, then
+          // stall on the expired URL
+          if (_isPlayUrlExpired) refreshPlayUrl();
           animController.forward();
           _playerStatus = .playing;
           _stopStatusTimer();
@@ -452,9 +509,36 @@ class AudioController extends GetxController
         }
       }),
       stream.buffering.listen((bool buffering) {
+        // needs new data but the URL has expired
+        if (buffering && _isPlayUrlExpired) refreshPlayUrl();
         if (!_playerStatus.isCompleted) {
           _stopStatusTimer();
           _updatePlaybackState();
+        }
+      }),
+      stream.error.listen((String event) {
+        // the CDN answers 403 once the signature expired; there is no other
+        // listener that would retry, so audio would just stop
+        if (_isPlayUrlExpired) {
+          refreshPlayUrl();
+          return;
+        }
+        if (event.startsWith('Failed to open https://') ||
+            event.startsWith('Can not open external file https://') ||
+            event.startsWith('tcp: ffurl_read returned ')) {
+          EasyThrottle.throttle(
+            'audioStream.error',
+            const Duration(milliseconds: 10000),
+            () => Timer(const Duration(milliseconds: 3000), () {
+              if (player?.state.buffering ?? false) {
+                SmartDialog.showToast(
+                  '音频链接打开失败，重试中',
+                  displayTime: const Duration(milliseconds: 500),
+                );
+                refreshPlayUrl();
+              }
+            }),
+          );
         }
       }),
       stream.completed.listen((completed) {
@@ -833,6 +917,9 @@ class AudioController extends GetxController
   @override
   void onClose() {
     _stopStatusTimer();
+    _playUrlCheckTimer?.cancel();
+    _playUrlCheckTimer = null;
+    _playUrlExpiry.reset();
     shutdownTimerService
       ..onPause = null
       ..isPlaying = null

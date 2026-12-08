@@ -821,11 +821,23 @@ class VideoDetailController extends GetxController
 
   /// Play URLs expire about 2h after they are fetched; fetch fresh ones and
   /// resume from [position].
+  ///
+  /// Throws when the refetch failed, so the player can back off and retry
+  /// instead of leaving the user on a black screen. A transient failure keeps
+  /// the current frame and the buffered audio.
   Future<void> _onPlayUrlExpired(Duration position) async {
     if (isClosed) return;
     playedTime = position;
     _autoPlay.value = true;
+    final wasVideoState = videoState.value;
     await queryVideoUrl(fromReset: true);
+    // queryVideoUrl clears videoState when the request failed; keep the player
+    // mounted so the player's retries can still recover
+    if (wasVideoState && !videoState.value) {
+      videoState.value = true;
+      _autoPlay.value = true;
+      throw StateError('failed to refresh expired play url');
+    }
   }
 
   final languages = Rxn<List<LanguageItem>>();
