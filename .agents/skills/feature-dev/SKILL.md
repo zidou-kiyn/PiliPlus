@@ -96,7 +96,7 @@ git --no-pager diff main...HEAD
 
 ```bash
 git push -u origin "feature/<slug>"
-gh run list --workflow=analyze.yml --branch "feature/<slug>" --limit 1
+gh run list --repo zidou-kiyn/PiliPlus --workflow=analyze.yml --branch "feature/<slug>" --limit 1
 ```
 
 推送后报告：分支名、提交列表、改了哪些文件、验收要点（用户点什么能看到效果）、CI 结果（拿不到 run 就如实说）。**到此停下，不动 `main`。**
@@ -109,7 +109,9 @@ git merge --no-ff "feature/<slug>" -m "feat(scope): <一句话>"
 git push origin main
 ```
 
-冲突时按 `upstream-sync` 的方式处理：逐块问用户，不要一把梭。合完报告：merge 提交 sha、`main` 已推送、`Analyze` 结果。
+冲突时按 `upstream-sync` 的方式处理：逐块问用户，不要一把梭。没有冲突也不等于合对了——`main` 已被上游改写的函数里，你的补丁可能静默失效：合并后重新读自己改动过的区块，并用 `git grep` 确认补丁用到的符号都还在。合完报告：merge 提交 sha、`main` 已推送、`Analyze` 结果。
+
+推 `main` 时如果被拒 `without workflow scope`，是 `gh` token 缺 scope，让用户跑 `gh auth refresh -s workflow`，不要为了绕开而改写历史。
 
 ## 8. 回报上游（用户要求时）
 

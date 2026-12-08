@@ -27,6 +27,13 @@ git remote -v
 - 工作区不干净：停下来，把未提交文件列给用户，问清是 stash、提交还是先处理——不要替用户动。
 - 不在 `main`：`git switch main`（有本地改动就先问）。
 - 确认 `upstream` 指向 `bggRGjQaUbCoE/PiliPlus`；缺了就 `git remote add upstream https://github.com/bggRGjQaUbCoE/PiliPlus.git`。
+- 检查推送凭证能不能改 workflow 文件：
+
+```bash
+gh auth status 2>&1 | grep -i scope
+```
+
+没有 `workflow` 就**先停下来告诉用户**：`gh auth refresh -s workflow`（交互式，用户自己跑），否则等上游改了 `.github/workflows/*` 时整条 `main` 都推不上去。这一步不解决，后面所有工作都白做。
 
 ## 2. 备份
 
@@ -45,9 +52,12 @@ git fetch upstream --prune
 git fetch origin --prune
 ```
 
+本地的 `upstream/main` 引用可能已经过期几十个提交，**一律以 fetch 之后的结果算数**，不要拿 fetch 前的 `git rev-list` 结果报告给用户。
+
 ## 4. 逐条点评上游新提交
 
 ```bash
+git rev-list --count main..upstream/main
 git log --oneline --no-decorate main..upstream/main
 ```
 
@@ -101,6 +111,17 @@ git merge --no-ff upstream/main -m "chore(upstream): merge bggRGjQaUbCoE/PiliPlu
 5. 按答案改文件，`git add <file>`；全部解完 `git commit --no-edit`（或带上面那句 merge message）。
 6. 用户要求放弃时：`git merge --abort`，把冲突清单和建议交回给用户，不动工作区。
 
+### 没冲突也不等于合对了
+
+Git 只报文本冲突。上游重写同一个函数、而自己的补丁是纯新增时，合并会「干净」通过，但语义可能已经错。合完必做：
+
+```bash
+git --no-pager diff --stat "$BASE" HEAD -- <自己功能碰过的文件>
+git grep -n "<补丁里用到的每个符号>"
+```
+
+再逐个读出自己补丁改过的区块，确认改成 upstream 新写法之后逻辑仍然连贯（上游的变量改名、API 换调用方式、控制流重排都会让旧补丁静默失效）。
+
 ## 7. 静态检查（没有本地 SDK 也能做）
 
 ```bash
@@ -127,16 +148,19 @@ git --no-pager diff "$BASE" HEAD -- pubspec.yaml pubspec.lock | head -200
 git push origin main
 ```
 
-然后看 CI：
+然后看 CI（`gh` 不带 `-R` 可能解析到 `upstream` 仓库，必须显式指定 fork）：
 
 ```bash
-gh run list --workflow=analyze.yml --branch=main --limit 1
-gh run watch <run-id> --exit-status
-gh run view <run-id> --log-failed
+gh run list --repo zidou-kiyn/PiliPlus --workflow=analyze.yml --branch=main --limit 1
+gh run watch <run-id> --repo zidou-kiyn/PiliPlus --exit-status
+gh run view <run-id> --repo zidou-kiyn/PiliPlus --log-failed
 ```
+
+- 推送被拒 `refusing to allow an OAuth App to create or update workflow ... without workflow scope`：`gh` 的 token 缺 `workflow` scope。让用户跑 `gh auth refresh -s workflow`，不要自己改写历史去绕开（那样上游的 workflow 改动永远推不上去，问题会一直回来）。
 
 - 失败就把报错摘要（文件:行 + 错误信息）贴出来，判断是不是上游带来的。
 - workflow 还没生效（第一次推 `analyze.yml` 的那个推送不会触发）或查不到 run，就说明"下次推送才会触发"，别谎称 CI 通过。
+- 自研功能的提交合进来后，还要看 `feature` 分支的那次 analyze 是否也过了：`gh run list --repo zidou-kiyn/PiliPlus --workflow=analyze.yml --branch=<feature> --limit 1`。
 - 需要更强的验证时给用户命令：`gh workflow run build.yml -f build_android=true`，但不要自己跑（十几分钟且可能缺签名密钥）。
 - 顺手看一眼 `git rev-list --left-right --count main...origin/main`，确认本地和远程一致。
 
