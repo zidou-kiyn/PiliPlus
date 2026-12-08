@@ -14,5 +14,13 @@ abstract final class HttpString {
   static const String accountBaseUrl = 'https://account.bilibili.com';
   static const String mallBaseUrl = 'https://mall.bilibili.com';
 
-  static const String sponsorBlockBaseUrl = 'https://www.bsbsb.top';
+  static const String sponsorBlockBaseUrl = 'https://bsb.prts.cc';
+
+  /// Servers the discontinued project used; stored settings may still point
+  /// at them.
+  static const Set<String> sponsorBlockLegacyHosts = {
+    'www.bsbsb.top',
+    'bsbsb.top',
+    'api.bsbsb.top',
+  };
 }

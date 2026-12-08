@@ -346,10 +346,26 @@ abstract final class Pref {
   static bool get blockToast =>
       _setting.get(SettingBoxKey.blockToast, defaultValue: true);
 
-  static String get blockServer => _setting.get(
-    SettingBoxKey.blockServer,
-    defaultValue: HttpString.sponsorBlockBaseUrl,
-  );
+  /// Server used by the sponsor block (空降助手) feature. Settings saved by
+  /// older builds still point at the discontinued `bsbsb.top` hosts, which no
+  /// longer serve the API, so those values are replaced with the current
+  /// default instead of failing every request.
+  static String get blockServer {
+    final value = _setting.get(SettingBoxKey.blockServer) as String?;
+    if (value == null || value.isEmpty || _isLegacyBlockServer(value)) {
+      const server = HttpString.sponsorBlockBaseUrl;
+      if (value != server) {
+        _setting.put(SettingBoxKey.blockServer, server);
+      }
+      return server;
+    }
+    return value;
+  }
+
+  static bool _isLegacyBlockServer(String value) {
+    final host = Uri.tryParse(value)?.host;
+    return host != null && HttpString.sponsorBlockLegacyHosts.contains(host);
+  }
 
   static bool get blockTrack =>
       _setting.get(SettingBoxKey.blockTrack, defaultValue: !kDebugMode);
