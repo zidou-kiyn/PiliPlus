@@ -23,6 +23,9 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('piliplus-account-test-');
     Hive.init(tempDir.path);
     GStorage.regAdapter();
+    // writing an account serializes its buvid, which falls back to Pref.buvid
+    // and therefore needs the settings box
+    GStorage.setting = await Hive.openBox('setting');
     Accounts.account = await Hive.openBox<LoginAccount>('account');
   });
 
