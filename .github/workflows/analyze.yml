@@ -23,8 +23,9 @@ jobs:
                   flutter-version-file: pubspec.yaml
                   cache: true
 
-            - name: Get dependencies
-              run: flutter pub get
+            - name: Apply Patch
+              shell: pwsh
+              run: lib/scripts/patch.ps1 android
 
             - name: Analyze
               run: flutter analyze --no-fatal-infos --no-fatal-warnings
