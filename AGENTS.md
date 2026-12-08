@@ -37,3 +37,5 @@ Upstream-Commit: 0123abc
 ## 本机环境
 
 本机没有 Flutter/Dart SDK（`flutter`、`dart`、`fvm` 均不在 PATH）。不要凭空假设能本地编译；验证靠推送后 GitHub Actions 的 `Analyze` workflow。
+
+`Analyze` 先跑 `lib/scripts/patch.ps1 android` 再 `flutter analyze`：项目用了 Flutter SDK 与 `material_ui` 包的补丁，不打补丁会报一整片 `undefined_class`/`extends_non_class`。本地若将来装好 SDK，也得先打补丁再分析。
