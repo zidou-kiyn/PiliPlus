@@ -1,0 +1,30 @@
+name: Analyze
+
+on:
+    push:
+        branches:
+            - main
+            - "feature/**"
+    workflow_dispatch:
+
+jobs:
+    analyze:
+        name: Flutter analyze
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: 代码迁出
+              uses: actions/checkout@v7
+
+            - name: 安装Flutter
+              uses: subosito/flutter-action@v2
+              with:
+                  channel: stable
+                  flutter-version-file: pubspec.yaml
+                  cache: true
+
+            - name: Get dependencies
+              run: flutter pub get
+
+            - name: Analyze
+              run: flutter analyze --no-fatal-infos --no-fatal-warnings
