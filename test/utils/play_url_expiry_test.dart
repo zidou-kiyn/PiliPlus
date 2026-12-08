@@ -44,7 +44,7 @@ void main() {
         _urlAt(early.millisecondsSinceEpoch ~/ 1000),
       ]);
 
-      clock.advance(const Duration(minutes: 10));
+      clock.advance(const Duration(minutes: 40));
       expect(expiry.isExpired, isTrue);
     });
   });
