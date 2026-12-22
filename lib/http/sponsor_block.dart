@@ -1,8 +1,7 @@
-import 'dart:convert';
+import 'dart:convert' show jsonDecode, jsonEncode;
 
 import 'package:PiliPlus/build_config.dart';
 import 'package:PiliPlus/common/constants.dart';
-import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/sponsor_block_api.dart';
@@ -11,15 +10,15 @@ import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/server_item.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
 import 'package:PiliPlus/models_new/sponsor_block/user_info.dart';
+import 'package:PiliPlus/utils/accounts/account.dart' show NoAccount;
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:PiliPlus/utils/utils.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 
 /// https://github.com/hanydd/BilibiliSponsorBlock/wiki/API
 abstract final class SponsorBlock {
   /// Address selected when the settings hold no usable value.
-  static String get blockServer => Pref.blockServer;
+  static String get _blockServer => Pref.blockServer;
 
   /// Node that answered during this session. Failover picks it before the
   /// default so a flaky primary does not cost a timeout on every request, but
@@ -35,10 +34,10 @@ abstract final class SponsorBlock {
   static List<String> get _candidates {
     final order = SponsorBlockServer.defaultOrder(
       servers: servers,
-      preferred: _sessionServer ?? blockServer,
+      preferred: _sessionServer ?? _blockServer,
     );
     // a manually configured self-hosted server may not be in the list
-    final configured = blockServer;
+    final configured = _blockServer;
     if (configured.isNotEmpty && !order.contains(configured)) {
       order.insert(order.isEmpty ? 0 : 1, configured);
     }
@@ -52,53 +51,12 @@ abstract final class SponsorBlock {
   /// How many servers one call may try before giving up.
   static const _maxAttempts = 3;
 
-  /// Runs [request] against the candidate servers until one answers.
-  ///
-  /// [request] receives a base url and returns `null` when the response means
-  /// the node is unusable (network error, 5xx, 404 for a node that should know
-  /// the video) or the parsed value when it worked.
-  static Future<T?> _withFailover<T>(
-    Future<T?> Function(String baseUrl) request,
-  ) async {
-    final candidates = _candidates;
-    for (var i = 0; i < candidates.length && i < _maxAttempts; i++) {
-      final baseUrl = candidates[i];
-      try {
-        final result = await request(baseUrl);
-        if (result != null) {
-          _sessionServer = baseUrl;
-          return result;
-        }
-      } catch (_) {
-        // try the next node
-      }
-    }
-    return null;
-  }
-
   /// Called when the user picks a server, so the choice is used even if a
   /// failover already selected another node in this session.
   static void resetSessionServer() => _sessionServer = null;
 
-  /// Hosts of the known servers, cached because [isBlockServer] runs for every
-  /// response cookie.
-  static Set<String>? _knownHosts;
-
-  /// Whether [url] belongs to the sponsor block feature, whatever node of the
-  /// list it is aimed at. Used to keep Bilibili cookies away from it.
-  static bool isBlockServer(String url) {
-    final host = Uri.tryParse(url)?.host;
-    if (host == null || host.isEmpty) return false;
-    if (host == Uri.tryParse(blockServer)?.host) return true;
-    final knownHosts = _knownHosts ??= servers
-        .map((server) => Uri.tryParse(server.url)?.host)
-        .whereType<String>()
-        .where((i) => i.isNotEmpty)
-        .toSet();
-    return knownHosts.contains(host);
-  }
-
-  static Options get options => Options(
+  static final _options = Options(
+    extra: const {'account': NoAccount()},
     followRedirects: true,
     sendTimeout: _failoverTimeout,
     receiveTimeout: _failoverTimeout,
@@ -112,7 +70,7 @@ abstract final class SponsorBlock {
     validateStatus: (status) => true,
   );
 
-  static Error getErrMsg(Response res) {
+  static Error _getErrMsg(Response res) {
     String statusMessage = switch (res.statusCode) {
       200 => '意料之外的响应',
       400 => '参数错误',
@@ -134,15 +92,36 @@ abstract final class SponsorBlock {
     return Error(statusMessage, code: res.statusCode);
   }
 
-  static String _api(String baseUrl, String url) => '$baseUrl/api/$url';
-
-  /// Whether a failed call is worth retrying on another server. A 404 means
-  /// the server is reachable but has no segments for the video, and a 409/429
-  /// comes from the write endpoints, so neither is a reason to fail over.
-  static bool _shouldFailover(Response res) {
-    final status = res.statusCode ?? -1;
-    return status == -1 || status >= 500;
+  static Future<Response> _get(
+    String api, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final candidates = _candidates;
+    late Response res;
+    for (final baseUrl in candidates.take(_maxAttempts)) {
+      res = await Request().get(
+        '$baseUrl/api/$api',
+        queryParameters: queryParameters,
+        options: _options,
+      );
+      final status = res.statusCode ?? -1;
+      if (status == -1 || status >= 500) continue;
+      if (status == 200) _sessionServer = baseUrl;
+      return res;
+    }
+    return res;
   }
+
+  static Future<Response> _post(
+    String api, {
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+  }) => Request().post(
+    '${_candidates.first}/api/$api',
+    data: data,
+    queryParameters: queryParameters,
+    options: _options,
+  );
 
   /// Pulls the community server list and stores it for the next requests.
   /// Returns `false` when the list could not be fetched, in which case the
@@ -150,8 +129,9 @@ abstract final class SponsorBlock {
   static Future<bool> refreshServers() async {
     try {
       final res = await Request().get(
-        HttpString.sponsorBlockServerListUrl,
+        SponsorBlockApi.serverListUrl,
         options: Options(
+          extra: const {'account': NoAccount()},
           sendTimeout: const Duration(seconds: 10),
           receiveTimeout: const Duration(seconds: 10),
           validateStatus: (status) => true,
@@ -168,7 +148,6 @@ abstract final class SponsorBlock {
         if (servers.isEmpty) return false;
         Pref.blockServerList = servers;
         _sessionServer = null;
-        _knownHosts = null;
         return true;
       }
     } catch (_) {
@@ -181,30 +160,17 @@ abstract final class SponsorBlock {
     required String bvid,
     required int cid,
   }) async {
-    final result = await _withFailover<LoadingState<List<SegmentItemModel>>>(
-      (baseUrl) async {
-        final res = await Request().get(
-          _api(baseUrl, SponsorBlockApi.skipSegments),
-          queryParameters: {
-            'videoID': bvid,
-            'cid': cid,
-          },
-          options: options,
-        );
-
-        if (res.statusCode == 200) {
-          if (res.data case final List list) {
-            return Success(
-              list.map((i) => SegmentItemModel.fromJson(i)).toList(),
-            );
-          }
-        }
-        // 404 for a video nobody annotated is a real answer: the video has no
-        // segments, so another node cannot do better.
-        return _shouldFailover(res) ? null : getErrMsg(res);
-      },
+    final res = await _get(
+      SponsorBlockApi.skipSegments,
+      queryParameters: {'videoID': bvid, 'cid': cid},
     );
-    return result ?? const Error('空降助手服务器均不可用');
+
+    if (res.statusCode == 200) {
+      if (res.data case final List list) {
+        return Success(list.map((i) => SegmentItemModel.fromJson(i)).toList());
+      }
+    }
+    return _getErrMsg(res);
   }
 
   static Future<LoadingState<void>> voteOnSponsorTime({
@@ -213,73 +179,49 @@ abstract final class SponsorBlock {
     SegmentType? category,
   }) async {
     assert((type == null) != (category == null));
-    final result = await _withFailover<LoadingState<void>>((baseUrl) async {
-      final res = await Request().post(
-        _api(baseUrl, SponsorBlockApi.voteOnSponsorTime),
-        queryParameters: {
-          'UUID': uuid,
-          'type': ?type,
-          'category': ?category?.name,
-          'userID': Pref.blockUserID,
-        },
-        options: options,
-      );
-      return res.statusCode == 200
-          ? const Success(null)
-          : (_shouldFailover(res) ? null : getErrMsg(res));
-    });
-    return result ?? const Error('空降助手服务器均不可用');
+    final res = await _post(
+      SponsorBlockApi.voteOnSponsorTime,
+      queryParameters: {
+        'UUID': uuid,
+        'type': ?type,
+        'category': ?category?.name,
+        'userID': Pref.blockUserID,
+      },
+    );
+    return res.statusCode == 200 ? const Success(null) : _getErrMsg(res);
   }
 
   static Future<LoadingState<void>> viewedVideoSponsorTime(String uuid) async {
-    final result = await _withFailover<LoadingState<void>>((baseUrl) async {
-      final res = await Request().post(
-        _api(baseUrl, SponsorBlockApi.viewedVideoSponsorTime),
-        data: {'UUID': uuid},
-        options: options,
-      );
-      return res.statusCode == 200
-          ? const Success(null)
-          : (_shouldFailover(res) ? null : getErrMsg(res));
-    });
-    return result ?? const Error('空降助手服务器均不可用');
+    final res = await _post(
+      SponsorBlockApi.viewedVideoSponsorTime,
+      data: {'UUID': uuid},
+    );
+    return res.statusCode == 200 ? const Success(null) : _getErrMsg(res);
   }
 
-  static Future<LoadingState<void>> uptimeStatus() async {
-    final result = await _withFailover<LoadingState<void>>((baseUrl) async {
-      final res = await Request().get(
-        _api(baseUrl, SponsorBlockApi.uptimeStatus),
-        options: options,
-      );
-      if (res.statusCode == 200 &&
-          res.data is String &&
-          Utils.isStringNumeric(res.data)) {
-        return const Success(null);
-      }
-      return _shouldFailover(res) ? null : getErrMsg(res);
-    });
-    return result ?? const Error('空降助手服务器均不可用');
+  static Future<LoadingState<void>> ready() async {
+    final res = await _get(SponsorBlockApi.ready);
+    if (res.statusCode == 200) {
+      return const Success(null);
+    }
+    return _getErrMsg(res);
   }
 
   static Future<LoadingState<UserInfo>> userInfo(
     List<String> query, {
     String? userId,
   }) async {
-    final result = await _withFailover<LoadingState<UserInfo>>((baseUrl) async {
-      final res = await Request().get(
-        _api(baseUrl, SponsorBlockApi.userInfo),
-        queryParameters: {
-          'userID': userId ?? Pref.blockUserID,
-          'values': jsonEncode(query),
-        },
-        options: options,
-      );
-      if (res.statusCode == 200) {
-        return Success(UserInfo.fromJson(res.data));
-      }
-      return _shouldFailover(res) ? null : getErrMsg(res);
-    });
-    return result ?? const Error('空降助手服务器均不可用');
+    final res = await _get(
+      SponsorBlockApi.userInfo,
+      queryParameters: {
+        'userID': userId ?? Pref.blockUserID,
+        'values': jsonEncode(query),
+      },
+    );
+    if (res.statusCode == 200) {
+      return Success(UserInfo.fromJson(res.data));
+    }
+    return _getErrMsg(res);
   }
 
   static Future<LoadingState<List<SegmentItemModel>>> postSkipSegments({
@@ -288,42 +230,34 @@ abstract final class SponsorBlock {
     required double videoDuration,
     required List<PostSegmentModel> segments,
   }) async {
-    final result = await _withFailover<LoadingState<List<SegmentItemModel>>>(
-      (baseUrl) async {
-        final res = await Request().post(
-          _api(baseUrl, SponsorBlockApi.skipSegments),
-          data: {
-            'videoID': bvid,
-            'cid': cid.toString(),
-            'userID': Pref.blockUserID,
-            'userAgent': kDebugMode
-                ? Constants.userAgent
-                : '${Constants.appName}/${BuildConfig.versionName}',
-            'videoDuration': videoDuration,
-            'segments': segments
-                .map(
-                  (item) => {
-                    'segment': [item.segment.first, item.segment.second],
-                    'category': item.category.name,
-                    'actionType': item.actionType.name,
-                  },
-                )
-                .toList(),
-          },
-          options: options,
-        );
-
-        if (res.statusCode == 200) {
-          if (res.data case final List list) {
-            return Success(
-              list.map((i) => SegmentItemModel.fromJson(i)).toList(),
-            );
-          }
-        }
-        return _shouldFailover(res) ? null : getErrMsg(res);
+    final res = await _post(
+      SponsorBlockApi.skipSegments,
+      data: {
+        'videoID': bvid,
+        'cid': cid.toString(),
+        'userID': Pref.blockUserID,
+        'userAgent': kDebugMode
+            ? Constants.userAgent
+            : '${Constants.appName}/${BuildConfig.versionName}',
+        'videoDuration': videoDuration,
+        'segments': segments
+            .map(
+              (item) => {
+                'segment': [item.segment.first, item.segment.second],
+                'category': item.category.name,
+                'actionType': item.actionType.name,
+              },
+            )
+            .toList(),
       },
     );
-    return result ?? const Error('空降助手服务器均不可用');
+
+    if (res.statusCode == 200) {
+      if (res.data case final List list) {
+        return Success(list.map((i) => SegmentItemModel.fromJson(i)).toList());
+      }
+    }
+    return _getErrMsg(res);
   }
 
   /// {
@@ -339,26 +273,22 @@ abstract final class SponsorBlock {
     required String bvid,
     required int cid,
   }) async {
-    final result = await _withFailover<LoadingState<String>>((baseUrl) async {
-      final res = await Request().get(
-        _api(baseUrl, SponsorBlockApi.portVideo),
-        queryParameters: {
-          'videoID': bvid,
-          'cid': cid.toString(),
-        },
-        options: options,
-      );
+    final res = await _get(
+      SponsorBlockApi.portVideo,
+      queryParameters: {
+        'videoID': bvid,
+        'cid': cid.toString(),
+      },
+    );
 
-      if (res.statusCode == 200) {
-        if (res.data case final Map<String, dynamic> data) {
-          if (data['ytbID'] case String ytbId) {
-            return Success(ytbId);
-          }
+    if (res.statusCode == 200) {
+      if (res.data case final Map<String, dynamic> data) {
+        if (data['ytbID'] case String ytbId) {
+          return Success(ytbId);
         }
       }
-      return _shouldFailover(res) ? null : getErrMsg(res);
-    });
-    return result ?? const Error('空降助手服务器均不可用');
+    }
+    return _getErrMsg(res);
   }
 
   static Future<LoadingState<String>> postPortVideo({
@@ -367,28 +297,24 @@ abstract final class SponsorBlock {
     required String ytbId,
     required int videoDuration,
   }) async {
-    final result = await _withFailover<LoadingState<String>>((baseUrl) async {
-      final res = await Request().post(
-        _api(baseUrl, SponsorBlockApi.portVideo),
-        data: {
-          'bvID': bvid,
-          'cid': cid.toString(),
-          'ytbID': ytbId,
-          'userID': Pref.blockUserID,
-          'biliDuration': videoDuration,
-        },
-        options: options,
-      );
+    final res = await _post(
+      SponsorBlockApi.portVideo,
+      data: {
+        'bvID': bvid,
+        'cid': cid.toString(),
+        'ytbID': ytbId,
+        'userID': Pref.blockUserID,
+        'biliDuration': videoDuration,
+      },
+    );
 
-      if (res.statusCode == 200) {
-        if (res.data case final Map<String, dynamic> data) {
-          if (data['UUID'] case String uuid) {
-            return Success(uuid);
-          }
+    if (res.statusCode == 200) {
+      if (res.data case final Map<String, dynamic> data) {
+        if (data['UUID'] case String uuid) {
+          return Success(uuid);
         }
       }
-      return _shouldFailover(res) ? null : getErrMsg(res);
-    });
-    return result ?? const Error('空降助手服务器均不可用');
+    }
+    return _getErrMsg(res);
   }
 }

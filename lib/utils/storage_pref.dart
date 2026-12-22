@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:PiliPlus/common/widgets/gesture/horizontal_drag_gesture_recognizer.dart'
     show deviceTouchSlop;
 import 'package:PiliPlus/common/widgets/pair.dart';
-import 'package:PiliPlus/http/constants.dart';
+import 'package:PiliPlus/http/sponsor_block_api.dart';
 import 'package:PiliPlus/models/common/bar_hide_type.dart';
 import 'package:PiliPlus/models/common/dynamic/dynamic_badge_mode.dart';
 import 'package:PiliPlus/models/common/dynamic/dynamics_type.dart';
@@ -57,12 +57,8 @@ abstract final class Pref {
   static UserInfoData? get userInfoCache =>
       GStorage.userInfo.get('userInfoCache');
 
-  static List<double> get dynamicDetailRatio => List<double>.from(
-    _setting.get(
-      SettingBoxKey.dynamicDetailRatio,
-      defaultValue: const [60.0, 40.0],
-    ),
-  );
+  static double get dynamicDetailRatioV2 =>
+      _setting.get(SettingBoxKey.dynamicDetailRatioV2, defaultValue: 0.6);
 
   static Set<int> get blackMids =>
       _localCache.get(LocalCacheKey.blackMids, defaultValue: <int>{});
@@ -373,19 +369,13 @@ abstract final class Pref {
   /// default instead of failing every request.
   static String get blockServer {
     final value = _setting.get(SettingBoxKey.blockServer) as String?;
-    if (value == null || value.isEmpty || _isLegacyBlockServer(value)) {
-      const server = HttpString.sponsorBlockBaseUrl;
-      if (value != server) {
-        _setting.put(SettingBoxKey.blockServer, server);
-      }
-      return server;
+    if (value == null) return SponsorBlockApi.server;
+    if (value.isEmpty ||
+        SponsorBlockApi.legacyHosts.contains(Uri.tryParse(value)?.host)) {
+      _setting.delete(SettingBoxKey.blockServer);
+      return SponsorBlockApi.server;
     }
     return value;
-  }
-
-  static bool _isLegacyBlockServer(String value) {
-    final host = Uri.tryParse(value)?.host;
-    return host != null && HttpString.sponsorBlockLegacyHosts.contains(host);
   }
 
   /// Server list last pulled from the community repo, or `null` when it was
