@@ -10,10 +10,29 @@ void main() {
       'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/01/video.m4s'
       '?os=akam&upsig=akamai-signature&hdnts=exp%3D123~hmac%3Dabc&x=one%2btwo';
   const mcdn = 'https://example.mcdn.bilivideo.cn:4483/v1/resource/video.m4s';
+  const signed =
+      'https://upos-sz-mirrorcosov.bilivideo.com:4483/upgcxcode/01/video.m4s'
+      '?os=cosovbv&upsig=a%2bb&x=:4483/';
 
   setUp(() {
     VideoUtils.cdnService = CDNService.akamai;
     VideoUtils.disableAudioCDN = false;
+  });
+
+  test('backup keeps the signed host and query but drops port 4483', () {
+    VideoUtils.cdnService = CDNService.backupUrl;
+    expect(VideoUtils.getCdnUrl([mcdn, signed]), signed.replaceFirst(':4483', ''));
+    final explicit = signed.replaceFirst(':4483', ':443');
+    expect(VideoUtils.getCdnUrl([explicit]), explicit);
+  });
+
+  test('forced mirror uses HTTPS port while base keeps the original URL', () {
+    VideoUtils.cdnService = CDNService.tf_hw;
+    final url = Uri.parse(VideoUtils.getCdnUrl([signed]));
+    expect(url.host, CDNService.tf_hw.host);
+    expect(url.port, 443);
+    VideoUtils.cdnService = CDNService.baseUrl;
+    expect(VideoUtils.getCdnUrl([signed]), signed);
   });
 
   test('Akamai selects its signed backup without changing any bytes', () {
