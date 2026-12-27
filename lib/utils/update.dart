@@ -14,13 +14,27 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 abstract final class Update {
+  static int? androidBuild(Map release) {
+    if (release['draft'] == true || release['prerelease'] == true) return null;
+    final match = RegExp(
+      r'^v\d+\.\d+\.\d+-zidou\.(\d+)$',
+    ).firstMatch(release['tag_name'] as String? ?? '');
+    return match == null ? null : int.tryParse(match[1]!);
+  }
+
   // 检查更新
   static Future<void> checkUpdate([bool isAuto = true]) async {
     if (kDebugMode) return;
     SmartDialog.dismiss();
     try {
+      if (Platform.isAndroid &&
+          (await PackageInfo.fromPlatform()).packageName.endsWith('.dev')) {
+        if (!isAuto) SmartDialog.showToast('开发版请使用本地构建更新');
+        return;
+      }
       final res = await Request().get(
         Api.latestApp,
         options: Options(
@@ -34,10 +48,19 @@ abstract final class Update {
         }
         return;
       }
-      final data = res.data[0];
-      final int latest =
-          DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/ 1000;
-      if (BuildConfig.buildTime >= latest) {
+      final releases = (res.data as List).whereType<Map>();
+      final data = Platform.isAndroid
+          ? releases.where((item) => androidBuild(item) != null).firstOrNull
+          : releases.where((item) => androidBuild(item) == null).firstOrNull;
+      if (data == null) {
+        if (!isAuto) SmartDialog.showToast('暂无适用的发布版本');
+        return;
+      }
+      final upToDate = Platform.isAndroid
+          ? BuildConfig.versionCode >= androidBuild(data)!
+          : BuildConfig.buildTime >=
+                DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/ 1000;
+      if (upToDate) {
         if (!isAuto) {
           SmartDialog.showToast('已是最新版本');
         }
