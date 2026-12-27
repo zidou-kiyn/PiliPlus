@@ -1,0 +1,84 @@
+name: Signed Android release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: android-release
+
+jobs:
+  build:
+    if: github.repository == 'zidou-kiyn/PiliPlus' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+      - shell: pwsh
+        run: |
+          lib/scripts/patch.ps1 android
+          Set-Location $env:GITHUB_WORKSPACE
+          lib/scripts/fork_android.ps1 -ForSigningJob
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-build
+          path: build/app/outputs/flutter-apk/app-*-release.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: android-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: android-build
+          path: input
+      - name: Verify package identity and sign on a clean runner
+        env:
+          STORE: ${{ secrets.ANDROID_P12 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
+          key="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$key"' EXIT
+          printf %s "$STORE" | base64 --decode > "$key"
+          unset STORE
+          mkdir signed
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            apk="input/app-$abi-release.apk"
+            meta=$(aapt dump badging "$apk" | grep '^package:')
+            [[ "$meta" =~ ^package:\ name=\'io\.github\.zidou_kiyn\.piliplus\'\ versionCode=\'([0-9]+)\'\ versionName=\'([0-9]+\.[0-9]+\.[0-9]+)-([0-9a-f]{9})\' ]]
+            code=${BASH_REMATCH[1]}
+            version=${BASH_REMATCH[2]}
+            hash=${BASH_REMATCH[3]}
+            [[ "$hash" == "${GITHUB_SHA:0:9}" ]]
+            [[ "${tag:-v$version-zidou.$code}" == "v$version-zidou.$code" ]]
+            tag="v$version-zidou.$code"
+            out="signed/PiliPlus_android_$version-$hash+${code}_$abi.apk"
+            apksigner sign --ks "$key" --ks-key-alias piliplus --ks-pass env:STORE_PASSWORD --out "$out" "$apk"
+            apksigner verify --print-certs "$out" | grep -Fx 'Signer #1 certificate SHA-256 digest: 9fbb2b191cce646f38b5ad8e7ca8cffe9295a2aff0fdc10cbb9b9abc344f12ac'
+          done
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Publish stable APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" signed/*.apk --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "PiliPlus $TAG" --latest \
+            --notes "zidou-kiyn 独立签名版 · io.github.zidou_kiyn.piliplus。首次迁移请从旧版导出数据，安装后导入。后续可直接覆盖同签名版本。上游：https://github.com/bggRGjQaUbCoE/PiliPlus"
