@@ -25,7 +25,7 @@ abstract final class VideoUtils {
   static const _proxyTf = 'proxy-tf-all-ws.bilivideo.com';
 
   static final _mirrorRegex = RegExp(
-    r'^https?://(?:upos-\w+-(?!302)\w+|(?:upos|proxy)-tf-[^/]+)\.(?:bilivideo|akamaized)\.(?:com|net)/upgcxcode',
+    r'^https?://(?:upos-\w+-(?!302)\w+|(?:upos|proxy)-tf-[^/]+)\.(?:bilivideo|akamaized)\.(?:com|net)(?::\d{1,5})?/upgcxcode',
   );
 
   static final _mCdnTfRegex = RegExp(
@@ -68,6 +68,9 @@ abstract final class VideoUtils {
         } else {
           if (defaultCDNService == CDNService.backupUrl ||
               (isAudio && disableAudioCDN)) {
+            if (uri.scheme == 'https' && uri.port == 4483) {
+              return url.replaceFirst(':4483/', '/');
+            }
             return url;
           }
           return uri
